@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { AlertProvider } from "@/components/ui/AlertProvider";
 
 export const metadata: Metadata = {
   title: "Jabvox Mail - Gestión de correo Gmail",
@@ -14,7 +15,7 @@ export default function RootLayout({
   return (
     <html lang="es">
       <body className="min-h-screen bg-[#f6f8fc] text-[#1f1f1f] antialiased">
-        {children}
+        <AlertProvider>{children}</AlertProvider>
       </body>
     </html>
   );

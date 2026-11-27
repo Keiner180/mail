@@ -1,29 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { db } from "@/lib/db";
-import { hashPassword, createSession, setSessionCookie } from "@/lib/auth";
-import { checkRateLimit, RateLimitPresets } from "@/lib/security/rate-limiter";
-
-const RegisterSchema = z
-  .object({
-    name: z.string().min(2, "El nombre debe tener al menos 2 caracteres"),
-    lastName: z.string().min(2, "El apellido debe tener al menos 2 caracteres"),
-    email: z.string().email("Correo electrónico inválido"),
-    password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres"),
-    confirmPassword: z.string(),
-  })
-  .refine((data) => data.password === data.confirmPassword, {
-    message: "Las contraseñas no coinciden",
-    path: ["confirmPassword"],
-  });
+import {
+  hashPassword,
+  createSession,
+  setSessionCookie,
+  recordAuditEvent,
+} from "@/lib/auth";
+import {
+  checkRateLimit,
+  RateLimitPresets,
+  getClientIp,
+} from "@/lib/security/rate-limiter";
+import { parseJsonBodySafe } from "@/lib/security/request-guard";
+import {
+  validatePersonName,
+  validatePasswordStrength,
+} from "@/lib/security/validators";
+import { validateRealEmail } from "@/lib/security/email-validator";
 
 export async function POST(req: NextRequest) {
   try {
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0] || "127.0.0.1";
-    const rateLimit = checkRateLimit(`register:${ip}`, RateLimitPresets.AUTH_REGISTER);
+    const ip = getClientIp(req.headers);
+    const ipRateLimit = checkRateLimit(`register:${ip}`, RateLimitPresets.AUTH_REGISTER);
 
-    if (!rateLimit.allowed) {
-      const waitMinutes = Math.ceil(rateLimit.resetMs / 60000);
+    if (!ipRateLimit.allowed) {
+      const waitMinutes = Math.ceil(ipRateLimit.resetMs / 60000);
       return NextResponse.json(
         {
           error: `Has superado el límite de registros. Por favor espera ${waitMinutes} minutos antes de intentar de nuevo.`,
@@ -31,27 +32,95 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
-    const body = await req.json();
-    const parsed = RegisterSchema.safeParse(body);
 
-    if (!parsed.success) {
+    const parsedBody = await parseJsonBodySafe<{
+      name?: string;
+      lastName?: string;
+      email?: string;
+      password?: string;
+      confirmPassword?: string;
+    }>(req, 16 * 1024);
+
+    if (!parsedBody.ok) {
       return NextResponse.json(
-        { error: parsed.error.errors[0]?.message || "Datos inválidos" },
+        { error: parsedBody.error },
+        { status: parsedBody.status }
+      );
+    }
+
+    const { name, lastName, email, password, confirmPassword } = parsedBody.data;
+
+    const nameCheck = validatePersonName(name, "Nombre");
+    if (!nameCheck.valid) {
+      return NextResponse.json({ error: nameCheck.error }, { status: 400 });
+    }
+
+    const lastNameCheck = validatePersonName(lastName, "Apellido");
+    if (!lastNameCheck.valid) {
+      return NextResponse.json({ error: lastNameCheck.error }, { status: 400 });
+    }
+
+    if (!email || typeof email !== "string") {
+      return NextResponse.json(
+        { error: "El correo electrónico es obligatorio." },
         { status: 400 }
       );
     }
 
-    const { name, lastName, email, password } = parsed.data;
-    const normalizedEmail = email.toLowerCase().trim();
+    const emailCheck = await validateRealEmail(email, {
+      blockDisposable: true,
+      checkMx: true,
+    });
+    if (!emailCheck.valid) {
+      return NextResponse.json({ error: emailCheck.error }, { status: 400 });
+    }
 
-    // Check if user already exists
+    const normalizedEmail = emailCheck.email;
+
+    const emailRateLimit = checkRateLimit(
+      `register_email:${normalizedEmail}`,
+      RateLimitPresets.AUTH_REGISTER
+    );
+    if (!emailRateLimit.allowed) {
+      const waitMinutes = Math.ceil(emailRateLimit.resetMs / 60000);
+      return NextResponse.json(
+        {
+          error: `Demasiados intentos de registro con este correo. Espera ${waitMinutes} minutos.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    if (typeof password !== "string" || typeof confirmPassword !== "string") {
+      return NextResponse.json(
+        { error: "La contraseña y su confirmación son obligatorias." },
+        { status: 400 }
+      );
+    }
+
+    if (password !== confirmPassword) {
+      return NextResponse.json(
+        { error: "Las contraseñas no coinciden." },
+        { status: 400 }
+      );
+    }
+
+    const pwdCheck = validatePasswordStrength(password, {
+      email: normalizedEmail,
+      name: nameCheck.value,
+      lastName: lastNameCheck.value,
+    });
+    if (!pwdCheck.valid) {
+      return NextResponse.json({ error: pwdCheck.error }, { status: 400 });
+    }
+
     const existing = await db.user.findUnique({
       where: { email: normalizedEmail },
     });
 
     if (existing) {
       return NextResponse.json(
-        { error: "Ya existe un usuario registrado con este correo electrónico" },
+        { error: "Ya existe un usuario registrado con este correo electrónico." },
         { status: 409 }
       );
     }
@@ -60,8 +129,8 @@ export async function POST(req: NextRequest) {
 
     const user = await db.user.create({
       data: {
-        name: name.trim(),
-        lastName: lastName.trim(),
+        name: nameCheck.value,
+        lastName: lastNameCheck.value,
         email: normalizedEmail,
         passwordHash,
       },
@@ -73,10 +142,17 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Auto login
     const userAgent = req.headers.get("user-agent") || undefined;
     const rawToken = await createSession(user.id, userAgent, ip);
     await setSessionCookie(rawToken);
+
+    await recordAuditEvent({
+      userId: user.id,
+      action: "USER_REGISTERED",
+      ip,
+      userAgent,
+      metadata: { email: user.email },
+    });
 
     return NextResponse.json({
       success: true,
@@ -90,4 +166,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-

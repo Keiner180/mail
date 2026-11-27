@@ -61,18 +61,37 @@ export function checkRateLimit(
   };
 }
 
+export function getClientIp(headers: Headers): string {
+  const forwarded = headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first.substring(0, 45);
+  }
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp.substring(0, 45);
+  return "127.0.0.1";
+}
+
 /**
  * Standard preset limits for different sensitivity tiers
  */
 export const RateLimitPresets = {
   // Login: 5 attempts per minute per IP
   AUTH_LOGIN: { limit: 5, windowMs: 60 * 1000 },
+  // Login per email: 8 attempts per 5 minutes
+  AUTH_LOGIN_EMAIL: { limit: 8, windowMs: 5 * 60 * 1000 },
   // Register: 3 registrations per 5 minutes per IP
   AUTH_REGISTER: { limit: 3, windowMs: 5 * 60 * 1000 },
   // Password reset: 3 requests per 10 minutes per IP
   PASSWORD_RESET: { limit: 3, windowMs: 10 * 60 * 1000 },
+  // Profile update: 10 requests per 5 minutes per user
+  AUTH_PROFILE: { limit: 10, windowMs: 5 * 60 * 1000 },
+  // OAuth init: 10 attempts per 5 minutes per user
+  OAUTH_INIT: { limit: 10, windowMs: 5 * 60 * 1000 },
   // Send email: 15 emails per minute per user
   MAIL_SEND: { limit: 15, windowMs: 60 * 1000 },
+  // Mutating APIs: 60 requests per minute
+  MUTATION_API: { limit: 60, windowMs: 60 * 1000 },
   // Standard API: 120 requests per minute
   STANDARD_API: { limit: 120, windowMs: 60 * 1000 },
 };

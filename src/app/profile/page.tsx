@@ -18,6 +18,11 @@ import {
   Star,
   Settings,
 } from "lucide-react";
+import {
+  validatePersonName,
+  validatePasswordStrength,
+} from "@/lib/security/validators";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 interface AccountItem {
   id: string;
@@ -40,6 +45,7 @@ interface UserProfile {
 
 export default function ProfilePage() {
   const router = useRouter();
+  const { toast, confirmDialog } = useAlert();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [name, setName] = useState("");
@@ -60,9 +66,9 @@ export default function ProfilePage() {
   const fetchProfile = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/auth/me");
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
       if (!res.ok) {
-        router.push("/auth/login");
+        window.location.replace("/auth/login?reason=session_ended");
         return;
       }
       const data = await res.json();
@@ -82,9 +88,36 @@ export default function ProfilePage() {
     setSuccessMsg(null);
     setErrorMsg(null);
 
-    if (newPassword && newPassword !== confirmPassword) {
-      setErrorMsg("Las nuevas contraseñas no coinciden");
+    const nameCheck = validatePersonName(name, "Nombre");
+    if (!nameCheck.valid) {
+      setErrorMsg(nameCheck.error || "Nombre inválido");
       return;
+    }
+
+    const lastNameCheck = validatePersonName(lastName, "Apellido");
+    if (!lastNameCheck.valid) {
+      setErrorMsg(lastNameCheck.error || "Apellido inválido");
+      return;
+    }
+
+    if (newPassword) {
+      if (!currentPassword) {
+        setErrorMsg("Debes ingresar tu contraseña actual para cambiarla");
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setErrorMsg("Las nuevas contraseñas no coinciden");
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(newPassword, {
+        email: user?.email,
+        name: nameCheck.value,
+        lastName: lastNameCheck.value,
+      });
+      if (!pwdCheck.valid) {
+        setErrorMsg(pwdCheck.error || "La nueva contraseña no es segura");
+        return;
+      }
     }
 
     setSaving(true);
@@ -93,8 +126,8 @@ export default function ProfilePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name,
-          lastName,
+          name: nameCheck.value,
+          lastName: lastNameCheck.value,
           currentPassword: currentPassword || undefined,
           newPassword: newPassword || undefined,
         }),
@@ -169,7 +202,14 @@ export default function ProfilePage() {
   };
 
   const handleDeleteAccount = async (accountId: string, email: string) => {
-    if (!confirm(`¿Estás seguro de desvincular la cuenta ${email}?`)) return;
+    const confirmed = await confirmDialog({
+      title: "Desvincular cuenta",
+      message: `¿Estás seguro de desvincular la cuenta ${email}?`,
+      confirmText: "Desvincular",
+      cancelText: "Cancelar",
+      variant: "danger",
+    });
+    if (!confirmed) return;
 
     try {
       const res = await fetch(`/api/accounts/${accountId}`, {
@@ -178,12 +218,16 @@ export default function ProfilePage() {
       if (res.ok) {
         setAccounts((prev) => prev.filter((acc) => acc.id !== accountId));
         setSuccessMsg(`Cuenta ${email} desvinculada exitosamente`);
+        toast.success(`Cuenta ${email} desvinculada exitosamente.`);
       } else {
         const data = await res.json();
-        setErrorMsg(data.error || "Error al desvincular cuenta");
+        const msg = data.error || "Error al desvincular cuenta";
+        setErrorMsg(msg);
+        toast.error(msg);
       }
     } catch {
       setErrorMsg("Error al comunicarse con el servidor");
+      toast.error("Error al comunicarse con el servidor");
     }
   };
 

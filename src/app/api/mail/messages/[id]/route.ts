@@ -13,6 +13,13 @@ import {
   modifyOutlookMessage,
   deleteOutlookMessage,
 } from "@/lib/outlook/service";
+import {
+  parseJsonBodySafe,
+  isValidResourceId,
+} from "@/lib/security/request-guard";
+import { checkRateLimit, RateLimitPresets } from "@/lib/security/rate-limiter";
+
+const ALLOWED_MS_ACTIONS = new Set(["markRead", "markUnread", "star", "unstar", "trash"]);
 
 export async function GET(
   req: NextRequest,
@@ -25,7 +32,14 @@ export async function GET(
     }
 
     const { id: messageId } = await params;
+    if (!isValidResourceId(messageId, 512)) {
+      return NextResponse.json({ error: "ID de mensaje inválido." }, { status: 400 });
+    }
+
     const accountId = req.nextUrl.searchParams.get("accountId");
+    if (accountId && !isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
 
     let account;
     if (accountId) {
@@ -42,13 +56,18 @@ export async function GET(
     if (!account) {
       return NextResponse.json({ error: "Cuenta no encontrada" }, { status: 404 });
     }
+    if (account.status !== "active") {
+      return NextResponse.json(
+        { error: "Esta cuenta está revocada o inactiva. Vuelve a vincularla." },
+        { status: 403 }
+      );
+    }
 
     const isMicrosoft = account.provider === "microsoft" || account.provider === "outlook";
     const message = isMicrosoft
       ? await getOutlookMessage(account, messageId)
       : await getMessage(account, messageId);
 
-    // Auto mark as read if it was unread
     if (message.isUnread) {
       if (isMicrosoft) {
         modifyOutlookMessage(account, messageId, { isRead: true }).catch((err) =>
@@ -81,9 +100,41 @@ export async function PATCH(
       return NextResponse.json({ error: "No autorizado" }, { status: 401 });
     }
 
+    const rateLimit = checkRateLimit(
+      `mail_patch:${user.id}`,
+      RateLimitPresets.MUTATION_API
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Demasiadas modificaciones seguidas. Espera un momento." },
+        { status: 429 }
+      );
+    }
+
     const { id: messageId } = await params;
-    const body = await req.json();
-    const { accountId, action } = body;
+    if (!isValidResourceId(messageId, 512)) {
+      return NextResponse.json({ error: "ID de mensaje inválido." }, { status: 400 });
+    }
+
+    const parsedBody = await parseJsonBodySafe<{
+      accountId?: string;
+      action?: string;
+    }>(req, 8 * 1024);
+
+    if (!parsedBody.ok) {
+      return NextResponse.json(
+        { error: parsedBody.error },
+        { status: parsedBody.status }
+      );
+    }
+
+    const { accountId, action } = parsedBody.data;
+    if (!isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
+    if (!action || typeof action !== "string") {
+      return NextResponse.json({ error: "Acción requerida." }, { status: 400 });
+    }
 
     const account = await db.connectedAccount.findFirst({
       where: { id: accountId, userId: user.id },
@@ -92,10 +143,19 @@ export async function PATCH(
     if (!account) {
       return NextResponse.json({ error: "Cuenta no encontrada" }, { status: 404 });
     }
+    if (account.status !== "active") {
+      return NextResponse.json(
+        { error: "Esta cuenta está revocada o inactiva. Vuelve a vincularla." },
+        { status: 403 }
+      );
+    }
 
     const isMicrosoft = account.provider === "microsoft" || account.provider === "outlook";
 
     if (isMicrosoft) {
+      if (!ALLOWED_MS_ACTIONS.has(action)) {
+        return NextResponse.json({ error: "Acción no reconocida" }, { status: 400 });
+      }
       switch (action) {
         case "markRead":
           await modifyOutlookMessage(account, messageId, { isRead: true });
@@ -111,8 +171,6 @@ export async function PATCH(
           break;
         case "trash":
           await deleteOutlookMessage(account, messageId);
-          break;
-        default:
           break;
       }
     } else {
@@ -168,15 +226,33 @@ export async function DELETE(
     }
 
     const { id: messageId } = await params;
+    if (!isValidResourceId(messageId, 512)) {
+      return NextResponse.json({ error: "ID de mensaje inválido." }, { status: 400 });
+    }
+
     const accountId = req.nextUrl.searchParams.get("accountId");
+    if (accountId && !isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
     const permanent = req.nextUrl.searchParams.get("permanent") === "true";
 
-    const account = await db.connectedAccount.findFirst({
-      where: { id: accountId || undefined, userId: user.id },
-    });
+    const account = accountId
+      ? await db.connectedAccount.findFirst({
+          where: { id: accountId, userId: user.id },
+        })
+      : await db.connectedAccount.findFirst({
+          where: { userId: user.id },
+          orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+        });
 
     if (!account) {
       return NextResponse.json({ error: "Cuenta no encontrada" }, { status: 404 });
+    }
+    if (account.status !== "active") {
+      return NextResponse.json(
+        { error: "Esta cuenta está revocada o inactiva. Vuelve a vincularla." },
+        { status: 403 }
+      );
     }
 
     const isMicrosoft = account.provider === "microsoft" || account.provider === "outlook";

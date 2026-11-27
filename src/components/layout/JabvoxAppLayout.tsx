@@ -31,6 +31,8 @@ import {
   ShieldCheck,
   TrendingUp,
 } from "lucide-react";
+import SessionGuard from "@/components/security/SessionGuard";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 interface UserInfo {
   id: string;
@@ -50,6 +52,7 @@ export default function JabvoxAppLayout({
 }: JabvoxAppLayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const { toast } = useAlert();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -83,11 +86,14 @@ export default function JabvoxAppLayout({
 
   const handleLogout = async () => {
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
-      router.push("/auth/login");
-      router.refresh();
+      try {
+        localStorage.setItem("jabvox_logout_at", String(Date.now()));
+      } catch {}
+      await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
     } catch (err) {
       console.error("Logout failed:", err);
+    } finally {
+      window.location.replace("/auth/login?reason=logged_out");
     }
   };
 
@@ -166,7 +172,7 @@ export default function JabvoxAppLayout({
       href: "#llamadas",
       icon: PhoneCall,
       isAction: true,
-      onClick: () => alert("Módulo Jabvox Dialer activo para la cuenta."),
+      onClick: () => toast.info("El módulo Dialer está activo para tu cuenta.", "Llamadas"),
       active: false,
     },
     {
@@ -183,6 +189,7 @@ export default function JabvoxAppLayout({
       className="flex flex-col w-full h-screen min-h-0 bg-[#EAF0F1] p-1.5 sm:p-2.5 md:p-3 overflow-hidden select-none font-sans text-slate-700 antialiased"
       dir="ltr"
     >
+      <SessionGuard />
       {/* Outer rounded card container */}
       <div className="relative flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden rounded-xl md:rounded-2xl bg-white shadow-[0_12px_36px_rgba(30,64,74,0.12)] border border-[#8FC4C2]/40">
         {/* ========================================================= */}

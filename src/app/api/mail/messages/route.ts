@@ -3,6 +3,22 @@ import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { listMessages } from "@/lib/gmail/service";
 import { listOutlookMessages } from "@/lib/outlook/service";
+import {
+  isValidResourceId,
+  sanitizePlainText,
+} from "@/lib/security/request-guard";
+
+const ALLOWED_FOLDERS = new Set([
+  "INBOX",
+  "STARRED",
+  "SENT",
+  "DRAFT",
+  "DRAFTS",
+  "SPAM",
+  "TRASH",
+  "SNOOZED",
+  "ALL",
+]);
 
 export async function GET(req: NextRequest) {
   try {
@@ -13,10 +29,19 @@ export async function GET(req: NextRequest) {
 
     const searchParams = req.nextUrl.searchParams;
     const accountId = searchParams.get("accountId");
-    const folder = searchParams.get("folder") || "INBOX";
-    const q = searchParams.get("q") || "";
+    const rawFolder = (searchParams.get("folder") || "INBOX").toUpperCase();
+    const folder = ALLOWED_FOLDERS.has(rawFolder) ? rawFolder : "INBOX";
+    const q = sanitizePlainText(searchParams.get("q"), 300);
     const pageToken = searchParams.get("pageToken") || undefined;
-    const maxResults = parseInt(searchParams.get("maxResults") || "25", 10);
+
+    const parsedMax = parseInt(searchParams.get("maxResults") || "25", 10);
+    const maxResults = Number.isFinite(parsedMax)
+      ? Math.min(Math.max(parsedMax, 1), 50)
+      : 25;
+
+    if (accountId && !isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
 
     let account;
     if (accountId) {
@@ -24,7 +49,6 @@ export async function GET(req: NextRequest) {
         where: { id: accountId, userId: user.id },
       });
     } else {
-      // Use default or first account
       account = await db.connectedAccount.findFirst({
         where: { userId: user.id },
         orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
@@ -38,12 +62,18 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    if (account.status === "revoked") {
+    if (account.status !== "active") {
       return NextResponse.json(
         {
-          error: "El acceso a esta cuenta fue revocado. Por favor, vuelve a vincularla.",
+          error: "El acceso a esta cuenta fue revocado o está inactivo. Por favor, vuelve a vincularla.",
           accountRevoked: true,
-          account,
+          account: {
+            id: account.id,
+            email: account.email,
+            name: account.name,
+            provider: account.provider,
+            status: account.status,
+          },
         },
         { status: 403 }
       );
@@ -90,4 +120,3 @@ export async function GET(req: NextRequest) {
     );
   }
 }
-

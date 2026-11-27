@@ -1,27 +1,55 @@
 "use client";
 
-import { useState } from "react";
+import { useState, Suspense } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Mail, Lock, ArrowRight, AlertCircle, CheckCircle2 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Mail, Lock, ArrowRight, AlertCircle, Info } from "lucide-react";
+import {
+  validateSafeRedirect,
+  validateEmailFormatStrict,
+} from "@/lib/security/validators";
 
-export default function LoginPage() {
-  const router = useRouter();
+function LoginFormContent() {
+  const searchParams = useSearchParams();
+  const fromParam = searchParams.get("from");
+  const reason = searchParams.get("reason");
+  const safeRedirect = validateSafeRedirect(fromParam, "/mail");
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const infoBanner =
+    reason === "logged_out"
+      ? "Has cerrado sesión correctamente."
+      : reason === "session_ended"
+      ? "Tu sesión finalizó o fue invalidada. Inicia sesión nuevamente."
+      : null;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const trimmedEmail = email.trim().toLowerCase();
+    const emailCheck = validateEmailFormatStrict(trimmedEmail);
+    if (!emailCheck.valid && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(trimmedEmail)) {
+      setError(emailCheck.error || "Ingresa un correo electrónico válido.");
+      return;
+    }
+
+    if (!password) {
+      setError("La contraseña es requerida.");
+      return;
+    }
+
     setLoading(true);
 
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: trimmedEmail, password }),
       });
 
       const data = await res.json();
@@ -29,12 +57,10 @@ export default function LoginPage() {
         throw new Error(data.error || "Error al iniciar sesión");
       }
 
-      router.push("/mail");
-      router.refresh();
+      window.location.replace(safeRedirect);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error inesperado";
       setError(msg);
-    } finally {
       setLoading(false);
     }
   };
@@ -42,7 +68,6 @@ export default function LoginPage() {
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[#f6f8fc]">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-gray-200/80 p-8">
-        {/* Logo and Brand */}
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 mb-3 shadow-inner">
             <Mail className="w-7 h-7" />
@@ -52,6 +77,13 @@ export default function LoginPage() {
             Inicia sesión en tu cuenta para gestionar tus correos
           </p>
         </div>
+
+        {infoBanner && !error && (
+          <div className="mb-6 p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-sm flex items-start gap-2.5">
+            <Info className="w-5 h-5 flex-shrink-0 mt-0.5 text-blue-600" />
+            <span>{infoBanner}</span>
+          </div>
+        )}
 
         {error && (
           <div className="mb-6 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2.5">
@@ -70,9 +102,11 @@ export default function LoginPage() {
               <input
                 type="email"
                 required
+                maxLength={254}
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="ejemplo@jabvox.com"
+                placeholder="ejemplo@empresa.com"
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
               />
             </div>
@@ -95,6 +129,8 @@ export default function LoginPage() {
               <input
                 type="password"
                 required
+                maxLength={128}
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
@@ -133,3 +169,16 @@ export default function LoginPage() {
   );
 }
 
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-[#f6f8fc]">
+          <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+        </div>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
+  );
+}

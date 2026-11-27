@@ -19,6 +19,8 @@ import {
   ListOrdered,
   Link2,
 } from "lucide-react";
+import { validateEmailFormatStrict } from "@/lib/security/validators";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 export interface OutgoingAttachment {
   filename: string;
@@ -46,8 +48,6 @@ interface ComposeModalProps {
   onSentSuccess?: () => void;
 }
 
-const EMAIL_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/;
-
 function extractCleanEmail(raw: string): string {
   const match = raw.match(/<([^>]+)>/);
   return (match ? match[1] : raw).replace(/[<>]/g, "").replace(/[,;]+$/, "").trim();
@@ -59,6 +59,7 @@ export default function ComposeModal({
   onClose,
   onSentSuccess,
 }: ComposeModalProps) {
+  const { toast, promptDialog } = useAlert();
   const [toChips, setToChips] = useState<string[]>(initialData?.to || []);
   const [toInput, setToInput] = useState("");
 
@@ -129,14 +130,15 @@ export default function ComposeModal({
     const email = extractCleanEmail(value);
     if (!email) return;
 
-    if (EMAIL_REGEX.test(email)) {
-      if (!chips.includes(email)) {
-        setChips([...chips, email]);
+    const check = validateEmailFormatStrict(email);
+    if (check.valid) {
+      if (!chips.includes(check.email)) {
+        setChips([...chips, check.email]);
       }
       setInput("");
       setError(null);
     } else {
-      setError(`La dirección '${email}' no tiene un formato válido (ejemplo: usuario@correo.com)`);
+      setError(check.error || `La dirección '${email}' no es válida.`);
     }
   };
 
@@ -165,9 +167,10 @@ export default function ComposeModal({
   ) => {
     if (!input.trim()) return;
     const email = extractCleanEmail(input);
-    if (email && EMAIL_REGEX.test(email)) {
-      if (!chips.includes(email)) {
-        setChips([...chips, email]);
+    const check = validateEmailFormatStrict(email);
+    if (email && check.valid) {
+      if (!chips.includes(check.email)) {
+        setChips([...chips, check.email]);
       }
       setInput("");
       setError(null);
@@ -190,8 +193,9 @@ export default function ComposeModal({
       for (const t of tokens) {
         const email = extractCleanEmail(t);
         if (!email) continue;
-        if (EMAIL_REGEX.test(email)) {
-          if (!newChips.includes(email)) newChips.push(email);
+        const check = validateEmailFormatStrict(email);
+        if (check.valid) {
+          if (!newChips.includes(check.email)) newChips.push(check.email);
         } else {
           leftover = t;
         }
@@ -247,15 +251,16 @@ export default function ComposeModal({
     setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const collectRecipients = (chips: string[], input: string): { valid: string[]; invalid?: string } => {
+  const collectRecipients = (chips: string[], input: string): { valid: string[]; invalid?: string; error?: string } => {
     const list = [...chips];
     if (input.trim()) {
       const email = extractCleanEmail(input);
       if (email) {
-        if (EMAIL_REGEX.test(email)) {
-          if (!list.includes(email)) list.push(email);
+        const check = validateEmailFormatStrict(email);
+        if (check.valid) {
+          if (!list.includes(check.email)) list.push(check.email);
         } else {
-          return { valid: list, invalid: email };
+          return { valid: list, invalid: email, error: check.error };
         }
       }
     }
@@ -310,7 +315,7 @@ export default function ComposeModal({
 
     const toResult = collectRecipients(toChips, toInput);
     if (toResult.invalid) {
-      setError(`La dirección '${toResult.invalid}' no tiene un formato válido (ejemplo: usuario@correo.com).`);
+      setError(toResult.error || `La dirección '${toResult.invalid}' no tiene un formato válido (ejemplo: usuario@correo.com).`);
       return;
     }
 
@@ -371,7 +376,7 @@ export default function ComposeModal({
   };
 
   // Text formatting helpers
-  const insertFormatting = (tag: "b" | "i" | "u" | "ul" | "ol" | "a") => {
+  const insertFormatting = async (tag: "b" | "i" | "u" | "ul" | "ol" | "a") => {
     if (!textareaRef.current) return;
     const textarea = textareaRef.current;
     const start = textarea.selectionStart;
@@ -385,9 +390,20 @@ export default function ComposeModal({
     if (tag === "ul") replacement = `\n- ${selected || "elemento de lista"}\n`;
     if (tag === "ol") replacement = `\n1. ${selected || "primer paso"}\n`;
     if (tag === "a") {
-      const url = prompt("Introduce el enlace URL:", "https://");
-      if (url) replacement = `<a href="${url}">${selected || url}</a>`;
-      else return;
+      const url = await promptDialog({
+        title: "Insertar enlace",
+        message: "Escribe la dirección web que deseas enlazar:",
+        defaultValue: "https://",
+        placeholder: "https://ejemplo.com",
+        confirmText: "Insertar enlace",
+        cancelText: "Cancelar",
+      });
+      if (!url) return;
+      if (!/^(https?:\/\/|mailto:)/i.test(url.trim())) {
+        toast.warning("El enlace debe comenzar por https://, http:// o mailto:");
+        return;
+      }
+      replacement = `<a href="${url.trim()}">${selected || url.trim()}</a>`;
     }
 
     const newBody = body.substring(0, start) + replacement + body.substring(end);

@@ -3,18 +3,29 @@ import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { updateCalendarEvent, deleteCalendarEvent } from "@/lib/calendar/service";
 import { z } from "zod";
+import { checkRateLimit, RateLimitPresets } from "@/lib/security/rate-limiter";
+import {
+  parseJsonBodySafe,
+  isValidResourceId,
+  sanitizePlainText,
+} from "@/lib/security/request-guard";
+import { validateRealEmailList } from "@/lib/security/email-validator";
 
 const UpdateEventSchema = z.object({
-  accountId: z.string().optional(),
-  summary: z.string().min(1, "El título del evento es obligatorio"),
-  description: z.string().optional(),
+  accountId: z.string().max(128).optional(),
+  summary: z
+    .string()
+    .trim()
+    .min(1, "El título del evento es obligatorio")
+    .max(200, "El título no puede superar 200 caracteres"),
+  description: z.string().max(5000, "La descripción no puede superar 5000 caracteres").optional(),
   start: z.string().min(1, "Fecha de inicio obligatoria"),
   end: z.string().min(1, "Fecha de fin obligatoria"),
   isAllDay: z.boolean().optional(),
-  location: z.string().optional(),
-  attendees: z.array(z.string().email("Correo de invitado inválido")).optional(),
+  location: z.string().max(300, "La ubicación no puede superar 300 caracteres").optional(),
+  attendees: z.array(z.string()).max(50, "Máximo 50 invitados por evento").optional(),
   createMeetLink: z.boolean().optional(),
-  colorId: z.string().optional(),
+  colorId: z.enum(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]).optional(),
 });
 
 export async function PATCH(
@@ -27,9 +38,31 @@ export async function PATCH(
       return NextResponse.json({ error: "No autorizado" }, { status: 401 });
     }
 
+    const rateLimit = checkRateLimit(
+      `cal_patch:${user.id}`,
+      RateLimitPresets.MUTATION_API
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Demasiadas modificaciones en calendario. Espera un momento." },
+        { status: 429 }
+      );
+    }
+
     const { id: eventId } = await context.params;
-    const body = await req.json();
-    const parsed = UpdateEventSchema.safeParse(body);
+    if (!isValidResourceId(eventId, 256)) {
+      return NextResponse.json({ error: "ID de evento inválido." }, { status: 400 });
+    }
+
+    const parsedBody = await parseJsonBodySafe<Record<string, unknown>>(req, 64 * 1024);
+    if (!parsedBody.ok) {
+      return NextResponse.json(
+        { error: parsedBody.error },
+        { status: parsedBody.status }
+      );
+    }
+
+    const parsed = UpdateEventSchema.safeParse(parsedBody.data);
 
     if (!parsed.success) {
       return NextResponse.json(
@@ -38,9 +71,46 @@ export async function PATCH(
       );
     }
 
-    const { accountId, ...eventInput } = parsed.data;
+    const { accountId, ...rawInput } = parsed.data;
+    if (accountId && !isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
 
-    // Check if event exists locally
+    const startObj = new Date(rawInput.start);
+    const endObj = new Date(rawInput.end);
+    if (Number.isNaN(startObj.getTime()) || Number.isNaN(endObj.getTime())) {
+      return NextResponse.json({ error: "Las fechas del evento no son válidas." }, { status: 400 });
+    }
+    if (endObj < startObj) {
+      return NextResponse.json(
+        { error: "La fecha de finalización no puede ser anterior a la de inicio." },
+        { status: 400 }
+      );
+    }
+
+    let validatedAttendees: string[] | undefined = undefined;
+    if (rawInput.attendees && rawInput.attendees.length > 0) {
+      const attendeesCheck = await validateRealEmailList(rawInput.attendees, {
+        checkMx: true,
+        blockDisposable: true,
+      });
+      if (!attendeesCheck.valid) {
+        return NextResponse.json(
+          { error: attendeesCheck.error || "Uno o más correos de invitados no son válidos." },
+          { status: 400 }
+        );
+      }
+      validatedAttendees = attendeesCheck.emails;
+    }
+
+    const eventInput = {
+      ...rawInput,
+      summary: sanitizePlainText(rawInput.summary, 200),
+      description: rawInput.description ? sanitizePlainText(rawInput.description, 5000) : undefined,
+      location: rawInput.location ? sanitizePlainText(rawInput.location, 300) : undefined,
+      attendees: validatedAttendees,
+    };
+
     const localEvent = await db.calendarEvent.findFirst({
       where: {
         userId: user.id,
@@ -53,7 +123,6 @@ export async function PATCH(
       orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
     });
 
-    // If Google account is available and event is in Google, update Google event
     const targetGoogleId = localEvent?.googleEventId || eventId;
     if (googleAccount && targetGoogleId && !localEvent) {
       try {
@@ -66,7 +135,6 @@ export async function PATCH(
       }
     }
 
-    // Update in local DB if exists or create
     if (localEvent) {
       await db.calendarEvent.update({
         where: { id: localEvent.id },
@@ -74,11 +142,11 @@ export async function PATCH(
           summary: eventInput.summary,
           description: eventInput.description || null,
           location: eventInput.location || null,
-          start: new Date(eventInput.start),
-          end: new Date(eventInput.end),
+          start: startObj,
+          end: endObj,
           isAllDay: Boolean(eventInput.isAllDay),
           colorId: eventInput.colorId || "7",
-          attendees: eventInput.attendees ? JSON.stringify(eventInput.attendees) : null,
+          attendees: validatedAttendees ? JSON.stringify(validatedAttendees) : null,
         },
       });
     }
@@ -94,7 +162,7 @@ export async function PATCH(
         isAllDay: Boolean(eventInput.isAllDay),
         location: eventInput.location,
         colorId: eventInput.colorId,
-        attendees: eventInput.attendees?.map((e) => ({ email: e })),
+        attendees: validatedAttendees?.map((e) => ({ email: e })),
       },
     });
   } catch (error: any) {
@@ -117,6 +185,9 @@ export async function DELETE(
     }
 
     const { id: eventId } = await context.params;
+    if (!isValidResourceId(eventId, 256)) {
+      return NextResponse.json({ error: "ID de evento inválido." }, { status: 400 });
+    }
 
     const localEvent = await db.calendarEvent.findFirst({
       where: {

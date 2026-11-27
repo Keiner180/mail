@@ -3,18 +3,29 @@ import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { listCalendarEvents, createCalendarEvent, CalendarEventSummary } from "@/lib/calendar/service";
 import { z } from "zod";
+import { checkRateLimit, RateLimitPresets } from "@/lib/security/rate-limiter";
+import {
+  parseJsonBodySafe,
+  isValidResourceId,
+  sanitizePlainText,
+} from "@/lib/security/request-guard";
+import { validateRealEmailList } from "@/lib/security/email-validator";
 
 const CreateEventSchema = z.object({
-  accountId: z.string().optional(),
-  summary: z.string().min(1, "El título del evento es obligatorio"),
-  description: z.string().optional(),
+  accountId: z.string().max(128).optional(),
+  summary: z
+    .string()
+    .trim()
+    .min(1, "El título del evento es obligatorio")
+    .max(200, "El título no puede superar 200 caracteres"),
+  description: z.string().max(5000, "La descripción no puede superar 5000 caracteres").optional(),
   start: z.string().min(1, "Fecha de inicio obligatoria"),
   end: z.string().min(1, "Fecha de fin obligatoria"),
   isAllDay: z.boolean().optional(),
-  location: z.string().optional(),
-  attendees: z.array(z.string().email("Correo de invitado inválido")).optional(),
+  location: z.string().max(300, "La ubicación no puede superar 300 caracteres").optional(),
+  attendees: z.array(z.string()).max(50, "Máximo 50 invitados por evento").optional(),
   createMeetLink: z.boolean().optional(),
-  colorId: z.string().optional(),
+  colorId: z.enum(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]).optional(),
 });
 
 export async function GET(req: NextRequest) {
@@ -28,9 +39,12 @@ export async function GET(req: NextRequest) {
     const accountId = searchParams.get("accountId");
     const timeMin = searchParams.get("timeMin") || undefined;
     const timeMax = searchParams.get("timeMax") || undefined;
-    const q = searchParams.get("q") || undefined;
+    const q = sanitizePlainText(searchParams.get("q"), 200) || undefined;
 
-    // 1. Fetch all local events stored in PostgreSQL
+    if (accountId && !isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
+
     const localEventsDb = await db.calendarEvent.findMany({
       where: {
         userId: user.id,
@@ -77,7 +91,6 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // 2. Check for connected Google account
     let googleAccount = null;
     if (accountId) {
       googleAccount = await db.connectedAccount.findFirst({
@@ -90,7 +103,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // If no Google account is connected, return local events smoothly
     if (!googleAccount) {
       return NextResponse.json({
         events: localEventsFormatted,
@@ -100,7 +112,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Try fetching from Google Calendar API
     let googleEvents: CalendarEventSummary[] = [];
     let googleError: string | null = null;
     let apiDisabled = false;
@@ -121,7 +132,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Merge events (Google events + any local-only events not yet in Google)
     const googleIds = new Set(googleEvents.map((g) => g.id));
     const merged = [
       ...googleEvents,
@@ -158,8 +168,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No autorizado" }, { status: 401 });
     }
 
-    const body = await req.json();
-    const parsed = CreateEventSchema.safeParse(body);
+    const rateLimit = checkRateLimit(
+      `cal_create:${user.id}`,
+      RateLimitPresets.MUTATION_API
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Demasiadas operaciones en calendario. Espera un momento." },
+        { status: 429 }
+      );
+    }
+
+    const parsedBody = await parseJsonBodySafe<Record<string, unknown>>(req, 64 * 1024);
+    if (!parsedBody.ok) {
+      return NextResponse.json(
+        { error: parsedBody.error },
+        { status: parsedBody.status }
+      );
+    }
+
+    const parsed = CreateEventSchema.safeParse(parsedBody.data);
 
     if (!parsed.success) {
       return NextResponse.json(
@@ -168,9 +196,46 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { accountId, ...eventInput } = parsed.data;
+    const { accountId, ...rawInput } = parsed.data;
+    if (accountId && !isValidResourceId(accountId)) {
+      return NextResponse.json({ error: "ID de cuenta inválido." }, { status: 400 });
+    }
 
-    // Check if user has a Google account
+    const startObj = new Date(rawInput.start);
+    const endObj = new Date(rawInput.end);
+    if (Number.isNaN(startObj.getTime()) || Number.isNaN(endObj.getTime())) {
+      return NextResponse.json({ error: "Las fechas del evento no son válidas." }, { status: 400 });
+    }
+    if (endObj < startObj) {
+      return NextResponse.json(
+        { error: "La fecha de finalización no puede ser anterior a la de inicio." },
+        { status: 400 }
+      );
+    }
+
+    let validatedAttendees: string[] | undefined = undefined;
+    if (rawInput.attendees && rawInput.attendees.length > 0) {
+      const attendeesCheck = await validateRealEmailList(rawInput.attendees, {
+        checkMx: true,
+        blockDisposable: true,
+      });
+      if (!attendeesCheck.valid) {
+        return NextResponse.json(
+          { error: attendeesCheck.error || "Uno o más correos de invitados no son válidos." },
+          { status: 400 }
+        );
+      }
+      validatedAttendees = attendeesCheck.emails;
+    }
+
+    const eventInput = {
+      ...rawInput,
+      summary: sanitizePlainText(rawInput.summary, 200),
+      description: rawInput.description ? sanitizePlainText(rawInput.description, 5000) : undefined,
+      location: rawInput.location ? sanitizePlainText(rawInput.location, 300) : undefined,
+      attendees: validatedAttendees,
+    };
+
     let googleAccount = null;
     if (accountId) {
       googleAccount = await db.connectedAccount.findFirst({
@@ -195,10 +260,6 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Always persist event in local PostgreSQL database
-    const startObj = new Date(eventInput.start);
-    const endObj = new Date(eventInput.end);
-
     const localDbEvent = await db.calendarEvent.create({
       data: {
         userId: user.id,
@@ -211,7 +272,7 @@ export async function POST(req: NextRequest) {
         isAllDay: Boolean(eventInput.isAllDay),
         meetUrl: meetUrl || (eventInput.createMeetLink ? `https://meet.google.com/new` : null),
         colorId: eventInput.colorId || "7",
-        attendees: eventInput.attendees ? JSON.stringify(eventInput.attendees) : null,
+        attendees: validatedAttendees ? JSON.stringify(validatedAttendees) : null,
       },
     });
 
@@ -225,7 +286,7 @@ export async function POST(req: NextRequest) {
       location: localDbEvent.location || undefined,
       meetUrl: localDbEvent.meetUrl || undefined,
       colorId: localDbEvent.colorId || "7",
-      attendees: eventInput.attendees?.map((email) => ({ email })),
+      attendees: validatedAttendees?.map((email) => ({ email })),
       status: "confirmed",
     };
 

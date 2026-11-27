@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { checkRateLimit, RateLimitPresets } from "@/lib/security/rate-limiter";
+import {
+  parseJsonBodySafe,
+  sanitizePlainText,
+} from "@/lib/security/request-guard";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     const user = await getSessionUser();
     if (!user) {
       return NextResponse.json({ error: "No autorizado" }, { status: 401 });
     }
 
-    // Proyectos asociados al tenant del usuario
     const memberships = await db.tenantMembership.findMany({
       where: { userId: user.id },
       include: {
@@ -55,18 +59,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No autorizado" }, { status: 401 });
     }
 
-    const body = await req.json();
-    const { name } = body;
-
-    if (!name || typeof name !== "string" || name.trim().length < 2) {
+    const rateLimit = checkRateLimit(
+      `proj_create:${user.id}`,
+      RateLimitPresets.MUTATION_API
+    );
+    if (!rateLimit.allowed) {
       return NextResponse.json(
-        { error: "El nombre del proyecto debe tener al menos 2 caracteres" },
+        { error: "Demasiadas solicitudes. Espera un momento." },
+        { status: 429 }
+      );
+    }
+
+    const parsedBody = await parseJsonBodySafe<{ name?: string }>(req, 8 * 1024);
+    if (!parsedBody.ok) {
+      return NextResponse.json(
+        { error: parsedBody.error },
+        { status: parsedBody.status }
+      );
+    }
+
+    const rawName = parsedBody.data.name;
+    const cleanName = sanitizePlainText(rawName, 80).replace(/[<>{}]/g, "");
+
+    if (!cleanName || cleanName.length < 2) {
+      return NextResponse.json(
+        { error: "El nombre del proyecto debe tener entre 2 y 80 caracteres válidos" },
         { status: 400 }
       );
     }
 
-    // Obtener o crear el Tenant para el usuario
-    let membership = await db.tenantMembership.findFirst({
+    const membership = await db.tenantMembership.findFirst({
       where: { userId: user.id },
       include: { tenant: true },
     });
@@ -94,13 +116,12 @@ export async function POST(req: NextRequest) {
       tenantId = membership.tenantId;
     }
 
-    // Generar projectNumber único estilo Google Cloud (p.ej. jbx-78491)
     const projectNumber = `jbx-${Math.floor(10000 + Math.random() * 90000)}`;
 
     const project = await db.project.create({
       data: {
         tenantId,
-        name: name.trim(),
+        name: cleanName,
         projectNumber,
         status: "ACTIVE",
         serviceConfigs: {

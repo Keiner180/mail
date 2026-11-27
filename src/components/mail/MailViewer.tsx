@@ -22,6 +22,7 @@ import {
   File,
 } from "lucide-react";
 import { EmailMessageDetail, EmailMessageSummary, AttachmentInfo } from "@/lib/gmail/service";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 interface MailViewerProps {
   messageSummary: EmailMessageSummary;
@@ -61,6 +62,7 @@ export default function MailViewer({
   onAction,
   onReply,
 }: MailViewerProps) {
+  const { toast } = useAlert();
   const [detail, setDetail] = useState<EmailMessageDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,8 +82,13 @@ export default function MailViewer({
       setLoading(true);
       setError(null);
       const res = await fetch(
-        `/api/mail/messages/${messageSummary.id}?accountId=${accountId}`
+        `/api/mail/messages/${messageSummary.id}?accountId=${accountId}`,
+        { cache: "no-store" }
       );
+      if (res.status === 401) {
+        window.location.replace("/auth/login?reason=session_ended");
+        return;
+      }
       if (!res.ok) {
         throw new Error("No se pudo cargar el mensaje completo");
       }
@@ -122,13 +129,18 @@ export default function MailViewer({
           inReplyTo: detail.messageIdHeader || detail.id,
         }),
       });
+      if (res.status === 401) {
+        window.location.replace("/auth/login?reason=session_ended");
+        return;
+      }
       if (!res.ok) throw new Error("Error al enviar respuesta");
       setQuickReplyText("");
       setQuickReplySent(true);
+      toast.success("Respuesta rápida enviada correctamente.");
       setTimeout(() => setQuickReplySent(false), 4000);
     } catch (err) {
       console.error(err);
-      alert("No se pudo enviar la respuesta rápida.");
+      toast.error("No se pudo enviar la respuesta rápida.");
     } finally {
       setSendingQuickReply(false);
     }

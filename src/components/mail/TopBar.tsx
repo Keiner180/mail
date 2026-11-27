@@ -21,6 +21,7 @@ import {
   Calendar,
   Layers,
 } from "lucide-react";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 export interface Account {
   id: string;
@@ -70,6 +71,7 @@ export default function TopBar({
   onDisconnectAccount,
 }: TopBarProps) {
   const router = useRouter();
+  const { toast } = useAlert();
   const [searchInput, setSearchInput] = useState(searchQuery);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -119,11 +121,14 @@ export default function TopBar({
 
   const handleLogout = async () => {
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      try {
+        localStorage.setItem("jabvox_logout_at", String(Date.now()));
+      } catch {}
+      await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
     } catch (err) {
       console.error("Logout failed:", err);
     } finally {
-      window.location.href = "/auth/login";
+      window.location.replace("/auth/login?reason=logged_out");
     }
   };
 
@@ -138,13 +143,14 @@ export default function TopBar({
       if (data.configured && data.url) {
         window.location.href = data.url;
       } else {
-        alert(
+        toast.warning(
           data.error ||
-            "Para conectar cuentas de Outlook / Hotmail, configura MICROSOFT_CLIENT_ID y MICROSOFT_CLIENT_SECRET en .env."
+            "Para conectar cuentas de Outlook / Hotmail, configura MICROSOFT_CLIENT_ID y MICROSOFT_CLIENT_SECRET en .env.",
+          "Configuración requerida"
         );
       }
     } catch {
-      alert("Error al conectar con Microsoft OAuth");
+      toast.error("Error al conectar con Microsoft OAuth");
     }
   };
 

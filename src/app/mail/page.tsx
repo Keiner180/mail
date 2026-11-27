@@ -11,6 +11,7 @@ import ConnectWelcome from "@/components/mail/ConnectWelcome";
 import JabvoxAppLayout from "@/components/layout/JabvoxAppLayout";
 import { EmailMessageSummary, EmailMessageDetail } from "@/lib/gmail/service";
 import { AlertCircle, CheckCircle2, X } from "lucide-react";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 interface Account {
   id: string;
@@ -32,6 +33,7 @@ interface UserInfo {
 function MailDashboardContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { toast, confirmDialog } = useAlert();
 
   const [user, setUser] = useState<UserInfo | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -91,9 +93,9 @@ function MailDashboardContent() {
   const loadInitialData = useCallback(async () => {
     try {
       setInitialLoading(true);
-      const res = await fetch("/api/auth/me");
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
       if (!res.ok) {
-        router.push("/auth/login");
+        window.location.replace("/auth/login?reason=session_ended");
         return;
       }
       const data = await res.json();
@@ -111,7 +113,7 @@ function MailDashboardContent() {
     } finally {
       setInitialLoading(false);
     }
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     loadInitialData();
@@ -142,17 +144,25 @@ function MailDashboardContent() {
           params.set("pageToken", token);
         }
 
-        const res = await fetch(`/api/mail/messages?${params.toString()}`);
+        const res = await fetch(`/api/mail/messages?${params.toString()}`, {
+          cache: "no-store",
+        });
+
+        if (res.status === 401) {
+          window.location.replace("/auth/login?reason=session_ended");
+          return;
+        }
+
         const data = await res.json();
 
         if (!res.ok) {
-          if (data.accountRevoked) {
-            setBanner({
-              type: "error",
-              message: "El acceso a esta cuenta fue revocado. Por favor vuelve a vincularla.",
-            });
-          }
-          throw new Error(data.error || "Error al cargar mensajes");
+          setBanner({
+            type: "error",
+            message: data.accountRevoked
+              ? "El acceso a esta cuenta fue revocado. Por favor vuelve a vincularla."
+              : data.error || "Error al cargar mensajes",
+          });
+          return;
         }
 
         const list: EmailMessageSummary[] = data.messages || [];
@@ -256,13 +266,24 @@ function MailDashboardContent() {
     const providerName = isMs ? "Outlook" : "Gmail";
     const confirmMsg = `¿Estás seguro de cerrar sesión y desvincular tu cuenta de ${providerName} (${accountToDisconnect.email})?\n\nSe eliminará de tu buzón pero tu sesión en Jabvox seguirá activa.`;
 
-    if (!window.confirm(confirmMsg)) return;
+    const confirmed = await confirmDialog({
+      title: `Desvincular ${providerName}`,
+      message: confirmMsg,
+      confirmText: "Sí, desvincular",
+      cancelText: "Cancelar",
+      variant: "danger",
+    });
+    if (!confirmed) return;
 
     try {
       const res = await fetch(`/api/accounts/${accountToDisconnect.id}`, {
         method: "DELETE",
       });
       if (res.ok) {
+        toast.success(
+          `Cuenta de ${providerName} (${accountToDisconnect.email}) desvinculada exitosamente.`,
+          "Cuenta desvinculada"
+        );
         setBanner({
           type: "success",
           message: `Cuenta de ${providerName} (${accountToDisconnect.email}) desvinculada exitosamente.`,
@@ -270,10 +291,10 @@ function MailDashboardContent() {
         await loadInitialData();
       } else {
         const err = await res.json();
-        alert(err.error || "Error al desvincular la cuenta.");
+        toast.error(err.error || "Error al desvincular la cuenta.");
       }
     } catch {
-      alert("Error de conexión al desvincular la cuenta.");
+      toast.error("Error de conexión al desvincular la cuenta.");
     }
   };
 

@@ -1,7 +1,20 @@
 import crypto from "crypto";
 
-const STATE_SECRET = process.env.APP_SECRET || "jabvox-default-state-secret-must-override";
 const STATE_TTL_MS = 15 * 60 * 1000; // 15 minutes validity
+
+function getStateSecret(): Buffer {
+  const rawSecret = process.env.APP_SECRET;
+  if (!rawSecret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("APP_SECRET environment variable is required in production");
+    }
+    return crypto
+      .createHash("sha256")
+      .update("jabvox-dev-only-state-secret-override")
+      .digest();
+  }
+  return crypto.createHash("sha256").update(rawSecret).digest();
+}
 
 export interface OAuthStatePayload {
   userId: string;
@@ -12,17 +25,17 @@ export interface OAuthStatePayload {
 /**
  * Creates a cryptographically signed state token with HMAC-SHA256 and expiration
  */
-export function createSignedOAuthState(userId: string): string {
+export function createSignedOAuthState(userId: string, customNonce?: string): string {
   const payload: OAuthStatePayload = {
     userId,
     ts: Date.now(),
-    nonce: crypto.randomBytes(16).toString("hex"),
+    nonce: customNonce || crypto.randomBytes(16).toString("hex"),
   };
 
   const json = JSON.stringify(payload);
   const data = Buffer.from(json).toString("base64url");
   const signature = crypto
-    .createHmac("sha256", STATE_SECRET)
+    .createHmac("sha256", getStateSecret())
     .update(data)
     .digest("base64url");
 
@@ -35,7 +48,7 @@ export function createSignedOAuthState(userId: string): string {
 export function verifySignedOAuthState(
   stateToken: string,
   expectedUserId: string
-): { valid: boolean; error?: string } {
+): { valid: boolean; nonce?: string; error?: string } {
   if (!stateToken || typeof stateToken !== "string") {
     return { valid: false, error: "Token de estado no proporcionado" };
   }
@@ -52,7 +65,7 @@ export function verifySignedOAuthState(
 
   // Verify HMAC signature
   const expectedSig = crypto
-    .createHmac("sha256", STATE_SECRET)
+    .createHmac("sha256", getStateSecret())
     .update(data)
     .digest("base64url");
 
@@ -60,7 +73,10 @@ export function verifySignedOAuthState(
   const sigBuffer = Buffer.from(signature);
   const expectedBuffer = Buffer.from(expectedSig);
 
-  if (sigBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(sigBuffer, expectedBuffer)) {
+  if (
+    sigBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(sigBuffer, expectedBuffer)
+  ) {
     return { valid: false, error: "Firma criptográfica de estado inválida" };
   }
 
@@ -70,17 +86,22 @@ export function verifySignedOAuthState(
 
     // Validate expiration
     if (Date.now() - payload.ts > STATE_TTL_MS) {
-      return { valid: false, error: "La solicitud de autorización ha expirado. Por favor intenta de nuevo." };
+      return {
+        valid: false,
+        error: "La solicitud de autorización ha expirado. Por favor intenta de nuevo.",
+      };
     }
 
     // Validate user match
     if (payload.userId !== expectedUserId) {
-      return { valid: false, error: "El usuario autorizado no coincide con la sesión actual" };
+      return {
+        valid: false,
+        error: "El usuario autorizado no coincide con la sesión actual",
+      };
     }
 
-    return { valid: true };
+    return { valid: true, nonce: payload.nonce };
   } catch {
     return { valid: false, error: "Error al deserializar estado de autorización" };
   }
 }
-

@@ -1,6 +1,11 @@
-import crypto from "crypto";
 import { db } from "@/lib/db";
-import { encryptText, decryptText } from "@/lib/crypto";
+import {
+  buildAccountAad,
+  encryptText,
+  encryptScopedText,
+  parseEncryptedEnvelope,
+} from "@/lib/crypto";
+import { validateRealEmail } from "@/lib/security/email-validator";
 
 export interface BindAccountParams {
   userId: string;
@@ -14,6 +19,7 @@ export interface BindAccountParams {
   tokenExpiresAt?: Date | null;
   projectId?: string | null;
   providerAppId?: string | null;
+  verifiedMailbox: true;
 }
 
 export class ProvisioningEngine {
@@ -67,7 +73,7 @@ export class ProvisioningEngine {
           name: `Empresa de ${user.name} ${user.lastName}`.trim(),
           slug,
           tier: "PRO_10",
-          maxAccounts: 10, // 10 cuentas de Google/Microsoft por defecto
+          maxAccounts: 10,
           maxDailySends: 2500,
           status: "ACTIVE",
           contactEmail: user.email,
@@ -101,7 +107,6 @@ export class ProvisioningEngine {
     provider: "GOOGLE" | "MICROSOFT",
     projectId?: string | null
   ) {
-    // 1. Si hay un proyecto con credenciales BYO propias
     if (projectId) {
       const byoApp = await db.providerApplication.findFirst({
         where: {
@@ -114,7 +119,6 @@ export class ProvisioningEngine {
       if (byoApp) return byoApp;
     }
 
-    // 2. Si hay una app en el Pool administrado con capacidad disponible
     const pooledApp = await db.providerApplication.findFirst({
       where: {
         provider,
@@ -126,7 +130,6 @@ export class ProvisioningEngine {
     });
     if (pooledApp) return pooledApp;
 
-    // 3. Fallback a la aplicación Maestra oficial
     let masterApp = await db.providerApplication.findFirst({
       where: {
         provider,
@@ -175,21 +178,38 @@ export class ProvisioningEngine {
     return masterApp;
   }
 
-  /**
-   * Valida que el usuario pueda conectar cuentas o enviar correos
-   * (Incluido libremente en la suscripción de Jabvox sin límites artificiales)
-   */
   static async assertQuota(
-    userId: string,
-    action: "CONNECT_ACCOUNT" | "SEND_EMAIL"
+    _userId: string,
+    _action: "CONNECT_ACCOUNT" | "SEND_EMAIL"
   ): Promise<boolean> {
     return true;
   }
 
   /**
-   * Vincula una cuenta de correo a un usuario de forma atómica con cifrado AES-256
+   * Vincula una cuenta de correo verificada en vivo a un usuario con aislamiento criptográfico AAD (AES-256-GCM)
    */
   static async bindAccount(params: BindAccountParams) {
+    if (params.verifiedMailbox !== true) {
+      throw new Error(
+        "Solo se pueden vincular cuentas cuyo buzón haya sido verificado vía OAuth 2.0."
+      );
+    }
+
+    if (!params.accessToken || !params.accessToken.trim()) {
+      throw new Error("El proveedor no devolvió un token de acceso válido.");
+    }
+
+    const emailCheck = await validateRealEmail(params.email, {
+      blockDisposable: true,
+      checkMx: true,
+    });
+    if (!emailCheck.valid) {
+      throw new Error(
+        emailCheck.error || "La cuenta no corresponde a un correo electrónico real."
+      );
+    }
+    const normalizedEmail = emailCheck.email;
+
     await this.assertQuota(params.userId, "CONNECT_ACCOUNT");
 
     const providerEnum = params.provider === "google" ? "GOOGLE" : "MICROSOFT";
@@ -204,13 +224,12 @@ export class ProvisioningEngine {
       throw new Error("No se pudo resolver la aplicación proveedora.");
     }
 
-    // Cifrado simétrico AES-256-GCM para tokens
-    const encAccessToken = encryptText(params.accessToken);
-    const encRefreshToken = encryptText(params.refreshToken);
-
-    // Vector de inicialización y tag para OAuthToken
-    const iv = crypto.randomBytes(12).toString("hex");
-    const tag = crypto.randomBytes(16).toString("hex");
+    const aad = buildAccountAad(params.userId, params.provider, normalizedEmail);
+    const encAccessToken = encryptScopedText(params.accessToken, aad);
+    const encRefreshToken = params.refreshToken
+      ? encryptScopedText(params.refreshToken, aad)
+      : "";
+    const envelope = parseEncryptedEnvelope(encAccessToken);
 
     const existingDefault = await db.connectedAccount.findFirst({
       where: { userId: params.userId, isDefault: true },
@@ -218,32 +237,37 @@ export class ProvisioningEngine {
 
     const isFirstAccount = !existingDefault;
 
-    // Obtener la empresa del usuario
     const userMembership = await db.tenantMembership.findFirst({
       where: { userId: params.userId },
     });
     const tenantId = userMembership?.tenantId || null;
 
-    // Transacción atómica
     const account = await db.$transaction(async (tx) => {
       const existingAccount = await tx.connectedAccount.findUnique({
         where: {
           userId_provider_email: {
             userId: params.userId,
             provider: params.provider,
-            email: params.email,
+            email: normalizedEmail,
           },
         },
       });
 
-      const effectiveRefreshTokenEnc = encRefreshToken || existingAccount?.refreshTokenEnc || "";
+      if (!existingAccount && !encRefreshToken) {
+        throw new Error(
+          "El proveedor no entregó un token de actualización (refresh_token). Vuelve a autorizar marcando todos los permisos."
+        );
+      }
+
+      const effectiveRefreshTokenEnc =
+        encRefreshToken || existingAccount?.refreshTokenEnc || "";
 
       const createdAccount = await tx.connectedAccount.upsert({
         where: {
           userId_provider_email: {
             userId: params.userId,
             provider: params.provider,
-            email: params.email,
+            email: normalizedEmail,
           },
         },
         update: {
@@ -264,7 +288,7 @@ export class ProvisioningEngine {
           userId: params.userId,
           tenantId: tenantId || null,
           provider: params.provider,
-          email: params.email,
+          email: normalizedEmail,
           name: params.name || null,
           avatar: params.avatar || null,
           accessTokenEnc: encAccessToken,
@@ -278,47 +302,49 @@ export class ProvisioningEngine {
         },
       });
 
-      // Crear o actualizar registro normalizado OAuthToken
       await tx.oAuthToken.upsert({
         where: { accountId: createdAccount.id },
         update: {
           accessTokenEnc: encAccessToken,
           refreshTokenEnc: effectiveRefreshTokenEnc,
           scope: params.scope || "",
-          expiresAt: params.tokenExpiresAt || new Date(Date.now() + 3600 * 1000),
-          encryptionIv: iv,
-          encryptionTag: tag,
-          keyId: "v1",
+          expiresAt:
+            params.tokenExpiresAt || new Date(Date.now() + 3600 * 1000),
+          encryptionIv: envelope.iv,
+          encryptionTag: envelope.authTag,
+          keyId: envelope.keyId,
         },
         create: {
           accountId: createdAccount.id,
           accessTokenEnc: encAccessToken,
           refreshTokenEnc: effectiveRefreshTokenEnc,
           scope: params.scope || "",
-          expiresAt: params.tokenExpiresAt || new Date(Date.now() + 3600 * 1000),
-          encryptionIv: iv,
-          encryptionTag: tag,
-          keyId: "v1",
+          expiresAt:
+            params.tokenExpiresAt || new Date(Date.now() + 3600 * 1000),
+          encryptionIv: envelope.iv,
+          encryptionTag: envelope.authTag,
+          keyId: envelope.keyId,
         },
       });
 
-      // Incrementar contador de cuentas en la aplicación proveedora
-      await tx.providerApplication.update({
-        where: { id: app.id },
-        data: { currentAccountCount: { increment: 1 } },
-      });
+      if (!existingAccount) {
+        await tx.providerApplication.update({
+          where: { id: app.id },
+          data: { currentAccountCount: { increment: 1 } },
+        });
+      }
 
-      // Registrar métrica de auditoría
       await tx.auditLog.create({
         data: {
           userId: params.userId,
           action: "ACCOUNT_CONNECTED",
           metadataJson: JSON.stringify({
             accountId: createdAccount.id,
-            email: params.email,
+            email: normalizedEmail,
             provider: params.provider,
             providerAppId: app.id,
             appType: app.applicationType,
+            keyId: envelope.keyId,
           }),
         },
       });

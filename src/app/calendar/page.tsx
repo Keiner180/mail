@@ -25,6 +25,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { CalendarEventSummary, CreateEventInput } from "@/lib/calendar/service";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 type ViewMode = "month" | "week" | "day" | "agenda";
 
@@ -65,6 +66,7 @@ const COLOR_PALETTE = [
 ];
 
 export default function CalendarPage() {
+  const { toast, confirmDialog } = useAlert();
   const [user, setUser] = useState<any>(null);
   const [account, setAccount] = useState<any>(null);
   const [events, setEvents] = useState<CalendarEventSummary[]>([]);
@@ -101,9 +103,9 @@ export default function CalendarPage() {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch("/api/auth/me");
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
       if (!res.ok) {
-        window.location.href = "/auth/login";
+        window.location.replace("/auth/login?reason=session_ended");
         return;
       }
       const data = await res.json();
@@ -126,17 +128,21 @@ export default function CalendarPage() {
       if (data.url) {
         window.location.href = data.url;
       } else {
-        alert(data.error || "No se pudo iniciar la conexión con Google");
+        toast.error(data.error || "No se pudo iniciar la conexión con Google");
       }
     } catch {
-      alert("Error de red al conectar con Google");
+      toast.error("Error de red al conectar con Google");
     }
   };
 
   const fetchEvents = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/calendar/events");
+      const res = await fetch("/api/calendar/events", { cache: "no-store" });
+      if (res.status === 401) {
+        window.location.replace("/auth/login?reason=session_ended");
+        return;
+      }
       const data = await res.json();
 
       if (!res.ok) {
@@ -278,17 +284,27 @@ export default function CalendarPage() {
 
       setIsCreateModalOpen(false);
       setSelectedEvent(null);
+      toast.success(
+        modalMode === "create" ? "Evento creado correctamente." : "Evento actualizado correctamente."
+      );
       await fetchEvents();
     } catch (err: any) {
       console.error(err);
-      alert(err.message || "Error al guardar el evento");
+      toast.error(err.message || "Error al guardar el evento");
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDeleteEvent = async (eventId: string) => {
-    if (!confirm("¿Estás seguro de que deseas eliminar este evento de Google Calendar?")) {
+    const confirmed = await confirmDialog({
+      title: "Eliminar evento",
+      message: "¿Estás seguro de que deseas eliminar este evento de tu calendario?",
+      confirmText: "Eliminar evento",
+      cancelText: "Cancelar",
+      variant: "danger",
+    });
+    if (!confirmed) {
       return;
     }
     try {
@@ -301,10 +317,11 @@ export default function CalendarPage() {
         throw new Error(data.error || "No se pudo eliminar el evento");
       }
       setSelectedEvent(null);
+      toast.success("Evento eliminado correctamente.");
       await fetchEvents();
     } catch (err: any) {
       console.error(err);
-      alert(err.message || "Error al eliminar");
+      toast.error(err.message || "Error al eliminar el evento");
     } finally {
       setLoading(false);
     }

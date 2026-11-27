@@ -1,33 +1,71 @@
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { db } from "@/lib/db";
 import { hashToken } from "@/lib/crypto";
-import { hashPassword } from "@/lib/auth";
+import { hashPassword, recordAuditEvent } from "@/lib/auth";
+import {
+  checkRateLimit,
+  RateLimitPresets,
+  getClientIp,
+} from "@/lib/security/rate-limiter";
+import { parseJsonBodySafe } from "@/lib/security/request-guard";
+import { validatePasswordStrength } from "@/lib/security/validators";
 
-const ResetPasswordSchema = z
-  .object({
-    token: z.string().min(1, "Token de recuperación inválido"),
-    password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres"),
-    confirmPassword: z.string(),
-  })
-  .refine((data) => data.password === data.confirmPassword, {
-    message: "Las contraseñas no coinciden",
-    path: ["confirmPassword"],
-  });
+const RESET_TOKEN_REGEX = /^[a-f0-9]{64}$/i;
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const parsed = ResetPasswordSchema.safeParse(body);
+    const ip = getClientIp(req.headers);
+    const userAgent = req.headers.get("user-agent") || undefined;
 
-    if (!parsed.success) {
+    const rateLimit = checkRateLimit(
+      `reset_pwd:${ip}`,
+      RateLimitPresets.PASSWORD_RESET
+    );
+    if (!rateLimit.allowed) {
+      const waitMinutes = Math.ceil(rateLimit.resetMs / 60000);
       return NextResponse.json(
-        { error: parsed.error.errors[0]?.message || "Datos inválidos" },
+        {
+          error: `Demasiados intentos de restablecimiento. Espera ${waitMinutes} minutos.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    const parsedBody = await parseJsonBodySafe<{
+      token?: string;
+      password?: string;
+      confirmPassword?: string;
+    }>(req, 8 * 1024);
+
+    if (!parsedBody.ok) {
+      return NextResponse.json(
+        { error: parsedBody.error },
+        { status: parsedBody.status }
+      );
+    }
+
+    const { token, password, confirmPassword } = parsedBody.data;
+    if (!token || typeof token !== "string" || !RESET_TOKEN_REGEX.test(token)) {
+      return NextResponse.json(
+        { error: "El token de recuperación es inválido." },
         { status: 400 }
       );
     }
 
-    const { token, password } = parsed.data;
+    if (typeof password !== "string" || typeof confirmPassword !== "string") {
+      return NextResponse.json(
+        { error: "La contraseña y su confirmación son obligatorias." },
+        { status: 400 }
+      );
+    }
+
+    if (password !== confirmPassword) {
+      return NextResponse.json(
+        { error: "Las contraseñas no coinciden." },
+        { status: 400 }
+      );
+    }
+
     const tokenHash = hashToken(token);
 
     const resetRecord = await db.passwordResetToken.findUnique({
@@ -49,9 +87,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const pwdCheck = validatePasswordStrength(password, {
+      email: resetRecord.user.email,
+      name: resetRecord.user.name,
+      lastName: resetRecord.user.lastName,
+    });
+    if (!pwdCheck.valid) {
+      return NextResponse.json({ error: pwdCheck.error }, { status: 400 });
+    }
+
     const passwordHash = await hashPassword(password);
 
-    // Update user password and mark token as used in a transaction
     await db.$transaction([
       db.user.update({
         where: { id: resetRecord.userId },
@@ -61,15 +107,22 @@ export async function POST(req: NextRequest) {
         where: { id: resetRecord.id },
         data: { usedAt: new Date() },
       }),
-      // Invalidate all active sessions for security
       db.session.deleteMany({
         where: { userId: resetRecord.userId },
       }),
     ]);
 
+    await recordAuditEvent({
+      userId: resetRecord.userId,
+      action: "PASSWORD_RESET_COMPLETED",
+      ip,
+      userAgent,
+    });
+
     return NextResponse.json({
       success: true,
-      message: "Tu contraseña ha sido restablecida exitosamente. Ahora puedes iniciar sesión con tu nueva contraseña.",
+      message:
+        "Tu contraseña ha sido restablecida exitosamente. Ahora puedes iniciar sesión con tu nueva contraseña.",
     });
   } catch (error) {
     console.error("Reset password error:", error);
@@ -79,4 +132,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-

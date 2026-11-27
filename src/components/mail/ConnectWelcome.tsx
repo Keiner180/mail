@@ -12,6 +12,7 @@ import {
   Calendar,
   AlertCircle,
 } from "lucide-react";
+import { useAlert } from "@/components/ui/AlertProvider";
 
 interface ConnectWelcomeProps {
   userName: string;
@@ -26,6 +27,7 @@ export default function ConnectWelcome({
   onConnectMicrosoft,
   loading = false,
 }: ConnectWelcomeProps) {
+  const { toast } = useAlert();
   const [connectingProvider, setConnectingProvider] = useState<"google" | "microsoft" | null>(null);
 
   const handleGoogle = () => {
@@ -46,14 +48,15 @@ export default function ConnectWelcome({
       if (data.configured && data.url) {
         window.location.href = data.url;
       } else {
-        alert(
+        toast.warning(
           data.error ||
-            "Para conectar cuentas de Outlook / Hotmail, debes registrar las credenciales de Microsoft OAuth (MICROSOFT_CLIENT_ID y MICROSOFT_CLIENT_SECRET) en tu archivo .env."
+            "Para conectar cuentas de Outlook / Hotmail, debes registrar las credenciales de Microsoft OAuth (MICROSOFT_CLIENT_ID y MICROSOFT_CLIENT_SECRET) en tu archivo .env.",
+          "Configuración requerida"
         );
         setConnectingProvider(null);
       }
     } catch {
-      alert("Error al conectar con Microsoft OAuth");
+      toast.error("Error al conectar con Microsoft OAuth");
       setConnectingProvider(null);
     }
   };

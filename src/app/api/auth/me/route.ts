@@ -1,12 +1,29 @@
 import { NextResponse } from "next/server";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, expireSessionCookieOnResponse } from "@/lib/auth";
 import { db } from "@/lib/db";
+
+export const dynamic = "force-dynamic";
+
+function applyNoCacheHeaders<T extends NextResponse>(res: T): T {
+  res.headers.set(
+    "Cache-Control",
+    "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0"
+  );
+  res.headers.set("Pragma", "no-cache");
+  res.headers.set("Expires", "0");
+  return res;
+}
 
 export async function GET() {
   try {
     const user = await getSessionUser();
     if (!user) {
-      return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+      const unauthorized = NextResponse.json(
+        { error: "No autorizado" },
+        { status: 401 }
+      );
+      expireSessionCookieOnResponse(unauthorized);
+      return applyNoCacheHeaders(unauthorized);
     }
 
     const accounts = await db.connectedAccount.findMany({
@@ -25,13 +42,16 @@ export async function GET() {
       orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
     });
 
-    return NextResponse.json({
-      user,
-      accounts,
-    });
+    return applyNoCacheHeaders(
+      NextResponse.json({
+        user,
+        accounts,
+      })
+    );
   } catch (error) {
     console.error("Get user error:", error);
-    return NextResponse.json({ error: "Error al obtener usuario" }, { status: 500 });
+    return applyNoCacheHeaders(
+      NextResponse.json({ error: "Error al obtener usuario" }, { status: 500 })
+    );
   }
 }
-

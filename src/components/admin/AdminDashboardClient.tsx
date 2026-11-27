@@ -19,6 +19,7 @@ import {
   Check,
   Sliders,
 } from "lucide-react";
+import SessionGuard from "@/components/security/SessionGuard";
 
 export interface AdminOverviewData {
   currentUser: {
@@ -132,6 +133,7 @@ export default function AdminDashboardClient({ initialData }: { initialData: Adm
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-gray-900 pb-20">
+      <SessionGuard />
       {/* Top Header */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-gray-200/80 px-6 py-3.5">
         <div className="max-w-7xl mx-auto flex items-center justify-between">

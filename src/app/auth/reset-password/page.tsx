@@ -3,7 +3,11 @@
 import { useState, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Lock, ArrowRight, AlertCircle, CheckCircle2 } from "lucide-react";
+import { Lock, ArrowRight, AlertCircle, CheckCircle2, Check } from "lucide-react";
+import {
+  validatePasswordStrength,
+  getPasswordChecks,
+} from "@/lib/security/validators";
 
 function ResetPasswordForm() {
   const router = useRouter();
@@ -15,6 +19,8 @@ function ResetPasswordForm() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const pwdChecks = getPasswordChecks(password);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,8 +36,9 @@ function ResetPasswordForm() {
       return;
     }
 
-    if (password.length < 8) {
-      setError("La contraseña debe tener al menos 8 caracteres");
+    const pwdCheck = validatePasswordStrength(password);
+    if (!pwdCheck.valid) {
+      setError(pwdCheck.error || "La contraseña no cumple con los requisitos de seguridad.");
       return;
     }
 
@@ -115,6 +122,30 @@ function ResetPasswordForm() {
               className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
             />
           </div>
+          {password.length > 0 && (
+            <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px] bg-gray-50 p-2.5 rounded-xl border border-gray-100">
+              <div className={`flex items-center gap-1.5 ${pwdChecks.minLength ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                <Check className="w-3.5 h-3.5" />
+                <span>8+ caracteres</span>
+              </div>
+              <div className={`flex items-center gap-1.5 ${pwdChecks.hasUpper ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                <Check className="w-3.5 h-3.5" />
+                <span>1 mayúscula</span>
+              </div>
+              <div className={`flex items-center gap-1.5 ${pwdChecks.hasLower ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                <Check className="w-3.5 h-3.5" />
+                <span>1 minúscula</span>
+              </div>
+              <div className={`flex items-center gap-1.5 ${pwdChecks.hasNumber ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                <Check className="w-3.5 h-3.5" />
+                <span>1 número</span>
+              </div>
+              <div className={`flex items-center gap-1.5 col-span-2 ${pwdChecks.hasSpecial && pwdChecks.noSpaces ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                <Check className="w-3.5 h-3.5" />
+                <span>1 símbolo especial y sin espacios</span>
+              </div>
+            </div>
+          )}
         </div>
 
         <div>

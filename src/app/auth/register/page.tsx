@@ -2,11 +2,15 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Mail, Lock, User, ArrowRight, AlertCircle, CheckCircle2 } from "lucide-react";
+import { Mail, Lock, User, ArrowRight, AlertCircle, CheckCircle2, Check } from "lucide-react";
+import {
+  validatePersonName,
+  validateEmailFormatStrict,
+  validatePasswordStrength,
+  getPasswordChecks,
+} from "@/lib/security/validators";
 
 export default function RegisterPage() {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -15,17 +19,42 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const pwdChecks = getPasswordChecks(password);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    if (password !== confirmPassword) {
-      setError("Las contraseñas no coinciden");
+    const nameCheck = validatePersonName(name, "Nombre");
+    if (!nameCheck.valid) {
+      setError(nameCheck.error || "Nombre inválido.");
       return;
     }
 
-    if (password.length < 8) {
-      setError("La contraseña debe tener al menos 8 caracteres");
+    const lastNameCheck = validatePersonName(lastName, "Apellido");
+    if (!lastNameCheck.valid) {
+      setError(lastNameCheck.error || "Apellido inválido.");
+      return;
+    }
+
+    const emailCheck = validateEmailFormatStrict(email);
+    if (!emailCheck.valid) {
+      setError(emailCheck.error || "Correo electrónico inválido.");
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setError("Las contraseñas no coinciden.");
+      return;
+    }
+
+    const pwdStrength = validatePasswordStrength(password, {
+      email: emailCheck.email,
+      name: nameCheck.value,
+      lastName: lastNameCheck.value,
+    });
+    if (!pwdStrength.valid) {
+      setError(pwdStrength.error || "La contraseña no cumple con los requisitos de seguridad.");
       return;
     }
 
@@ -36,9 +65,9 @@ export default function RegisterPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name,
-          lastName,
-          email,
+          name: nameCheck.value,
+          lastName: lastNameCheck.value,
+          email: emailCheck.email,
           password,
           confirmPassword,
         }),
@@ -49,12 +78,10 @@ export default function RegisterPage() {
         throw new Error(data.error || "Error al registrar usuario");
       }
 
-      router.push("/mail");
-      router.refresh();
+      window.location.replace("/mail");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error inesperado";
       setError(msg);
-    } finally {
       setLoading(false);
     }
   };
@@ -68,7 +95,7 @@ export default function RegisterPage() {
           </div>
           <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Crear Cuenta</h1>
           <p className="text-sm text-gray-500 mt-1">
-            Comienza a gestionar tus correos de Gmail en Jabvox Mail
+            Registro con validación de correo real y contraseña segura
           </p>
         </div>
 
@@ -90,6 +117,8 @@ export default function RegisterPage() {
                 <input
                   type="text"
                   required
+                  minLength={2}
+                  maxLength={60}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Juan"
@@ -105,6 +134,8 @@ export default function RegisterPage() {
               <input
                 type="text"
                 required
+                minLength={2}
+                maxLength={60}
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
                 placeholder="Pérez"
@@ -115,36 +146,69 @@ export default function RegisterPage() {
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
-              Correo Electrónico
+              Correo Electrónico Real
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
               <input
                 type="email"
                 required
+                maxLength={254}
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="ejemplo@jabvox.com"
+                placeholder="tu.correo@gmail.com"
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
               />
             </div>
+            <p className="text-[11px] text-gray-400 mt-1">
+              Verificamos que el dominio exista y no sea temporal.
+            </p>
           </div>
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
-              Contraseña
+              Contraseña Segura
             </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Mínimo 8 caracteres"
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
               />
             </div>
+
+            {password.length > 0 && (
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[11px] bg-gray-50 p-2.5 rounded-xl border border-gray-100">
+                <div className={`flex items-center gap-1.5 ${pwdChecks.minLength ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>8+ caracteres</span>
+                </div>
+                <div className={`flex items-center gap-1.5 ${pwdChecks.hasUpper ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>1 mayúscula (A-Z)</span>
+                </div>
+                <div className={`flex items-center gap-1.5 ${pwdChecks.hasLower ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>1 minúscula (a-z)</span>
+                </div>
+                <div className={`flex items-center gap-1.5 ${pwdChecks.hasNumber ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>1 número (0-9)</span>
+                </div>
+                <div className={`flex items-center gap-1.5 col-span-2 ${pwdChecks.hasSpecial && pwdChecks.noSpaces ? "text-emerald-700 font-medium" : "text-gray-400"}`}>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>1 símbolo especial (!@#$...) y sin espacios</span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -156,6 +220,9 @@ export default function RegisterPage() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Repite tu contraseña"
@@ -193,4 +260,3 @@ export default function RegisterPage() {
     </div>
   );
 }
-

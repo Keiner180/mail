@@ -10,6 +10,8 @@ export const metadata = {
   description: "Monitoreo centralizado exclusivo para el Super Administrador de Jabvox",
 };
 
+export const dynamic = "force-dynamic";
+
 export default async function AdminPage() {
   // 1. Verificación directa en el Servidor (Autenticación y Rol)
   const user = await getSessionUser();

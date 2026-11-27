@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Mail, ArrowLeft, ArrowRight, AlertCircle, CheckCircle2 } from "lucide-react";
+import { validateEmailFormatStrict } from "@/lib/security/validators";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -14,13 +15,20 @@ export default function ForgotPasswordPage() {
     e.preventDefault();
     setError(null);
     setMessage(null);
+
+    const emailCheck = validateEmailFormatStrict(email);
+    if (!emailCheck.valid) {
+      setError(emailCheck.error || "Ingresa un correo electrónico válido.");
+      return;
+    }
+
     setLoading(true);
 
     try {
       const res = await fetch("/api/auth/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: emailCheck.email }),
       });
 
       const data = await res.json();

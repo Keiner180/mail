@@ -1,12 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { generateMicrosoftAuthUrl, getMicrosoftCredentials } from "@/lib/outlook/oauth";
+import {
+  generateMicrosoftAuthUrl,
+  getMicrosoftCredentials,
+} from "@/lib/outlook/oauth";
+import { checkRateLimit, RateLimitPresets } from "@/lib/security/rate-limiter";
+import {
+  createOAuthTransaction,
+  setOAuthTxCookie,
+} from "@/lib/security/oauth-tx";
 
-export async function GET(req: NextRequest) {
+export async function GET(_req: NextRequest) {
   try {
     const user = await getSessionUser();
     if (!user) {
       return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+    }
+
+    const rateLimit = checkRateLimit(
+      `oauth_init:${user.id}:microsoft`,
+      RateLimitPresets.OAUTH_INIT
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Demasiados intentos de vinculación seguidos. Espera un momento." },
+        { status: 429 }
+      );
     }
 
     const { isConfigured } = getMicrosoftCredentials();
@@ -19,8 +38,16 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const { url } = generateMicrosoftAuthUrl(user.id);
-    return NextResponse.json({ configured: true, url });
+    const tx = createOAuthTransaction(user.id, "microsoft");
+    const { url } = generateMicrosoftAuthUrl(user.id, {
+      state: tx.state,
+      codeChallenge: tx.codeChallenge,
+    });
+
+    const res = NextResponse.json({ configured: true, url });
+    res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+    setOAuthTxCookie(res, tx.cookieValue);
+    return res;
   } catch (error: any) {
     console.error("Microsoft auth URL error:", error);
     return NextResponse.json(
@@ -29,4 +56,3 @@ export async function GET(req: NextRequest) {
     );
   }
 }
-

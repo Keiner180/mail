@@ -234,25 +234,68 @@ correo/
 
 ## Configuración de proveedores Cloud
 
-### 1. Google Cloud Console (Gmail & Calendar API)
-1. En [Google Cloud Console](https://console.cloud.google.com/), crea o selecciona un proyecto.
-2. En **APIs y servicios > Biblioteca**, habilita **Gmail API** y **Google Calendar API**.
-3. En **Pantalla de consentimiento de OAuth**, configura los scopes solicitados por la aplicación:
-   - `https://www.googleapis.com/auth/userinfo.email`
-   - `https://www.googleapis.com/auth/userinfo.profile`
-   - `https://www.googleapis.com/auth/gmail.modify`
-   - `https://mail.google.com/`
-   - `https://www.googleapis.com/auth/calendar`
-   - `https://www.googleapis.com/auth/calendar.events`
-4. En **Credenciales**, crea un ID de cliente OAuth (*Aplicación web*) con URI de redireccionamiento autorizado:
-   `http://localhost:3005/api/auth/google/callback`
+Para vincular y operar cuentas de **Google** y **Microsoft**, es necesario registrar una aplicación OAuth 2.0 en cada consola cloud y colocar sus credenciales en `.env`.
 
-### 2. Microsoft Entra ID / Azure Portal (Outlook & Office 365)
-1. En [Microsoft Entra ID](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade), registra una aplicación compatible con cuentas organizativas y personales.
-2. Configura la URI de redirección (Web):
-   `http://localhost:3005/api/auth/microsoft/callback`
-3. Crea un **Secreto de cliente** y agrega los permisos delegados de **Microsoft Graph** requeridos en `src/lib/outlook/oauth.ts`:
-   - `openid`, `profile`, `email`, `offline_access`, `User.Read`, `Mail.ReadWrite`, `Mail.Send`.
+### 1. Cómo configurar Google (Gmail, Google Calendar y Google Meet)
+
+1. **Crear proyecto y habilitar APIs**:
+   - Ingresa a [Google Cloud Console](https://console.cloud.google.com/) y crea o selecciona un proyecto.
+   - Ve a **APIs y servicios > Biblioteca** y habilita:
+     - **Gmail API**
+     - **Google Calendar API**
+2. **Completar "Desarrollo de la marca" (Branding)** *(requisito previo para publicar la app)*:
+   - Ve a **Google Auth Platform > Desarrollo de la marca** (`https://console.cloud.google.com/auth/branding`).
+   - Completa **Nombre de la app**, **Correo electrónico de asistencia al usuario** e **Información de contacto del desarrollador**, y haz clic en **Guardar**.
+   - *(En desarrollo local puedes dejar vacíos el logotipo y los vínculos externos para evitar activar revisiones innecesarias).*
+3. **Configurar "Público" (Audience) para permitir cualquier cuenta**:
+   - Ve a **Google Auth Platform > Público** (`https://console.cloud.google.com/auth/audience`).
+   - Confirma que **Tipo de usuario** sea **Externo** (no *Interno*).
+   - Cambia el **Estado de publicación** de **Prueba** a **En producción** haciendo clic en **Publicar app**:
+     - En modo **Prueba**, Google bloquea a cualquier usuario que no esté en *Usuarios de prueba* (`Error 403: access_denied`) y caduca los `refresh_token` cada **7 días**.
+     - Al pasar a **En producción**, **cualquier cuenta de Google** puede iniciar sesión de inmediato. Mientras la app no haya completado la verificación oficial, los usuarios verán la advertencia *"Google no ha verificado esta app"* (deben elegir **Configuración avanzada → Ir a [tu app] (no seguro)** y **marcar las casillas de permisos de Gmail y Calendar**) y aplica un tope de **100 usuarios**.
+     - Para producción pública sin advertencias ni límite de usuarios: completa la **Verificación de OAuth de Google** (dominio verificado, página de inicio, política de privacidad, términos y video demo) junto con la evaluación de seguridad **CASA Tier 2** exigida por los scopes restringidos de Gmail.
+4. **Registrar permisos (Scopes) en "Acceso a datos"**:
+   - Asegúrate de incluir los scopes definidos en `src/lib/gmail/oauth.ts`:
+     - `https://www.googleapis.com/auth/userinfo.email`
+     - `https://www.googleapis.com/auth/userinfo.profile`
+     - `https://www.googleapis.com/auth/gmail.modify`
+     - `https://mail.google.com/`
+     - `https://www.googleapis.com/auth/calendar`
+     - `https://www.googleapis.com/auth/calendar.events`
+5. **Crear credenciales OAuth 2.0 (Cliente Web)**:
+   - Ve a **Google Auth Platform > Clientes** (`https://console.cloud.google.com/auth/clients`) → **Crear cliente** → tipo **Aplicación web**.
+   - En **Orígenes de JavaScript autorizados**, agrega:
+     - `http://localhost:3005` (y tu dominio `https://tudominio.com` en producción).
+   - En **URIs de redireccionamiento autorizados**, agrega:
+     - `http://localhost:3005/api/auth/google/callback` (y `https://tudominio.com/api/auth/google/callback` en producción).
+6. **Cargar credenciales en `.env`**:
+   - Copia el **ID de cliente** en `GOOGLE_CLIENT_ID`, el **Secreto del cliente** en `GOOGLE_CLIENT_SECRET` y la URI en `GOOGLE_REDIRECT_URI`, luego reinicia el servidor.
+7. **Solución rápida de errores comunes (Google)**:
+   - `Error 403: access_denied`: la app sigue en **Prueba** sin ese correo en *Usuarios de prueba*, o está en **Interno**.
+   - `redirect_uri_mismatch`: `GOOGLE_REDIRECT_URI` en `.env` no coincide exactamente con la URI registrada en el cliente OAuth.
+   - `Permisos insuficientes` al cargar `/mail`: el usuario no marcó la casilla de acceso a Gmail en la pantalla de consentimiento.
+
+### 2. Cómo configurar Microsoft (Outlook, Hotmail y Office 365)
+
+1. **Registrar la aplicación (multiinquilino + cuentas personales)**:
+   - Ingresa a [Microsoft Entra ID — Registros de aplicaciones](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) y selecciona **Nuevo registro**.
+   - En **Tipos de cuenta admitidos**, selecciona obligatoriamente: **"Cuentas en cualquier directorio organizativo (multiinquilino) y cuentas personales de Microsoft"** (`signInAudience: AzureADandPersonalMicrosoftAccount`).
+   - El proyecto se autentica contra `/common/oauth2/v2.0/...` (`src/lib/outlook/oauth.ts`); si se deja en *Solo este directorio organizativo*, rechazará cuentas `@outlook.com`, `@hotmail.com` y organizaciones externas.
+2. **Configurar URI de redirección (Plataforma Web)**:
+   - En la sección **URI de redirección**, selecciona plataforma **Web** y agrega:
+     - `http://localhost:3005/api/auth/microsoft/callback` (y `https://tudominio.com/api/auth/microsoft/callback` en producción).
+3. **Crear Secreto de cliente**:
+   - Ve a **Certificados y secretos > Secretos de cliente > Nuevo secreto de cliente**.
+   - Copia inmediatamente el campo **Valor (Value)** (no el *Id. de secreto*), ya que no vuelve a mostrarse después de salir de la pantalla.
+4. **Configurar Permisos de API (Delegados)**:
+   - Ve a **Permisos de API > Agregar un permiso > Microsoft Graph > Permisos delegados** *(no permisos de aplicación)* y agrega exactamente los scopes requeridos por `src/lib/outlook/oauth.ts`:
+     - `openid`, `profile`, `email`, `offline_access`, `User.Read`, `Mail.ReadWrite`, `Mail.Send`.
+5. **Cargar credenciales en `.env`**:
+   - Desde **Información general**, copia el **Id. de aplicación (cliente)** en `MICROSOFT_CLIENT_ID`, pega el **Valor** del secreto en `MICROSOFT_CLIENT_SECRET`, configura `MICROSOFT_REDIRECT_URI="http://localhost:3005/api/auth/microsoft/callback"` y reinicia el servidor.
+6. **Solución rápida de errores comunes (Microsoft)**:
+   - `AADSTS50194` o rechazo de cuentas personales: en **Autenticación / Manifiesto**, cambia `signInAudience` a `AzureADandPersonalMicrosoftAccount`.
+   - `AADSTS7000215` (*Invalid client secret*): se copió el *Id. de secreto* en lugar del **Valor** del secreto.
+   - `AADSTS50011`: `MICROSOFT_REDIRECT_URI` en `.env` no coincide exactamente con la URI registrada en Azure.
 
 ---
 
